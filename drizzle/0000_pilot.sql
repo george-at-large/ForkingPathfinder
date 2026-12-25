@@ -1,0 +1,13 @@
+CREATE TABLE entries (
+  receipt TEXT PRIMARY KEY,
+  alias TEXT NOT NULL COLLATE NOCASE UNIQUE,
+  answers TEXT NOT NULL,
+  created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+--> statement-breakpoint
+CREATE TABLE feedback (
+  id TEXT PRIMARY KEY,
+  question INTEGER,
+  message TEXT NOT NULL,
+  created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
