@@ -2,7 +2,6 @@ export type Outcome = { value: 0 | 1 | "void"; source: string };
 export type Entry = { alias: string; answers: number[] };
 // Keys are one-based question numbers. Add an evidence URL for each decision.
 export const outcomes: Record<number, Outcome> = {};
-export const models: Entry[] = []; // Add frozen model submissions only after closing.
 
 export function score(a: number[], results = outcomes) {
   const pairs = a.flatMap((p, i) => {
@@ -41,4 +40,34 @@ export function valid(a: unknown, count: number) {
     a.length === count &&
     a.every((x) => Number.isInteger(x) && x >= 0 && x <= 100)
   );
+}
+
+export function standings(
+  all: Entry[],
+  length: number,
+  results = outcomes,
+  models: Entry[] = [],
+) {
+  const subset = (entries: Entry[]) =>
+    entries
+      .filter((e) => e.answers.length >= length)
+      .map((e) => ({ ...e, answers: e.answers.slice(0, length) }));
+  const people = subset(all);
+  const n = people.length;
+  const crowd = n >= 3 ? median(people) : [];
+  const rows = [
+    ...people.map((e) => ({ ...e, type: "Participant" })),
+    ...subset(models).map((e) => ({ ...e, type: "Model" })),
+    ...(crowd.length
+      ? [{ alias: "Human median", answers: crowd, type: "Aggregate" }]
+      : []),
+    { alias: "Always 50%", answers: Array(length).fill(50), type: "Baseline" },
+  ]
+    .map((e) => ({
+      alias: e.alias,
+      type: e.type,
+      brier: score(e.answers, results).brier,
+    }))
+    .sort((a, b) => (a.brier ?? 0) - (b.brier ?? 0));
+  return { n, rows, crowd };
 }

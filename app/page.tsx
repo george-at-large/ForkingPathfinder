@@ -7,6 +7,9 @@ import {
   Bot,
   Users,
   Globe2,
+  ShieldCheck,
+  Microscope,
+  HeartHandshake,
   Check,
   Clock3,
   ListChecks,
@@ -20,25 +23,52 @@ import {
   SquarePen,
   Plus,
 } from "lucide-react";
-import { questions as qs, topics, repo, cutoff, perTopic } from "../lib/round";
+import {
+  questions as qs,
+  topics,
+  repo,
+  cutoff,
+  perTopic,
+  core,
+  edition,
+} from "../lib/round";
 import { score, outcomes } from "../lib/scoring";
 import { Paths } from "./paths";
 
-const icons = [BrainCircuit, Layers3, Cpu, Bot, Users, Globe2];
-const key = "fp-2027-v1";
+import { Outlook, type Comparisons } from "./outlook";
+const icons = [
+  BrainCircuit,
+  Layers3,
+  Cpu,
+  Bot,
+  Users,
+  ShieldCheck,
+  Microscope,
+  Globe2,
+  HeartHandshake,
+];
+const key = "fp-" + edition;
+const emptyNotes = () => qs.map(() => "");
 const num = (n: number) => String(n).padStart(2, "0");
 const label = (i: number) => topics[Math.floor(i / perTopic)];
 const blank = () => qs.map(() => null as number | null);
 type View = "home" | "quiz" | "review" | "board" | "method" | "done";
 type Board = {
   n: number;
+  extended?: number;
+  extra?: Board;
   closed: boolean;
   rows: { alias: string; type: string; brier: number | null }[];
   crowd?: number[];
 };
-async function api<T = { alias: string; answers: number[] }>(
-  data?: object,
-): Promise<T> {
+async function api<
+  T = {
+    alias: string;
+    answers: number[];
+    notes: string[];
+    experts: Comparisons;
+  },
+>(data?: object): Promise<T> {
   const res = await fetch(
     "/api/pilot",
     data
@@ -60,7 +90,11 @@ export default function Pilot() {
   const [answers, setAnswers] = useState(blank),
     [alias, setAlias] = useState(""),
     [receipt, setReceipt] = useState("");
-  const [submitted, setSubmitted] = useState(false),
+  const [locked, setLocked] = useState(0),
+    [extended, setExtended] = useState(false),
+    [notes, setNotes] = useState(emptyNotes),
+    [refs, setRefs] = useState<Comparisons>([]),
+    [wide, setWide] = useState(false),
     [editing, setEditing] = useState(false);
   const [board, setBoard] = useState<Board>(),
     [error, setError] = useState(""),
@@ -73,12 +107,19 @@ export default function Pilot() {
     [local, setLocal] = useState(true);
   const [feedbackId, setFeedbackId] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
-  const count = answers.filter((x) => x !== null).length,
-    finished = count === qs.length;
-  const closed = board?.closed ?? Date.now() >= Date.parse(cutoff);
+  const closed = !!board?.closed || Date.now() >= Date.parse(cutoff);
+  const total = extended ? qs.length : core;
+  const count = answers.slice(0, total).filter((x) => x !== null).length;
+  const mainDone = answers.slice(0, core).every((x) => x !== null);
+  const finished = count === total;
+  const submitted = locked >= total;
+  const readonly = index < locked || closed;
   const q = qs[index],
-    value = answers[index],
-    stats = score(answers as number[]);
+    value = answers[index];
+  const ranking = wide && board?.closed ? board.extra : board;
+  const rankSize = wide ? qs.length : core;
+  const stats = score(answers.slice(0, rankSize) as number[]);
+  const firstMissing = answers.findIndex((v, i) => i < total && v === null);
   function go(v: View) {
     setView(v);
     setMenu(false);
@@ -87,15 +128,22 @@ export default function Pilot() {
     window.scrollTo(0, 0);
   }
   function at(i: number, edit = false) {
+    if (i >= core && !extended) setExtended(true);
     setIndex(i);
     setEditing(edit);
     go("quiz");
   }
   function openRound() {
-    if (submitted) go("done");
+    if (submitted || (closed && locked)) go("done");
     else if (closed) go("board");
     else if (finished) go("review");
-    else at(answers.indexOf(null));
+    else at(firstMissing);
+  }
+  function addExtra() {
+    setExtended(true);
+    const next = answers.findIndex((v, i) => i >= core && v === null);
+    if (next < 0) go("review");
+    else at(next);
   }
   function feedback() {
     setSent(false);
@@ -130,55 +178,108 @@ export default function Pilot() {
       setError("Could not load the standings. Please try again.");
     }
   }
-  async function save(id: string, restore = false) {
+  async function save(id: string, restore = false, size = total) {
     setBusy(true);
     setError("");
     try {
       const data = await api(
         restore
           ? { action: "get", id }
-          : { action: "submit", id, alias, answers },
+          : {
+              action: locked ? "extend" : "submit",
+              edition,
+              id,
+              alias,
+              answers: answers.slice(0, size),
+              notes: notes.slice(0, size),
+            },
       );
+      const n = data.answers.length;
       setReceipt(id);
-      setAnswers(data.answers);
+      setLocked(n);
       setAlias(data.alias);
-      setSubmitted(true);
+      setRefs(data.experts);
+      setAnswers((old) => [
+        ...data.answers,
+        ...(restore && id !== receipt ? blank() : old).slice(n),
+      ]);
+      setNotes((old) => [
+        ...data.notes,
+        ...(restore && id !== receipt ? emptyNotes() : old).slice(n),
+      ]);
+      setExtended(n > core);
+      history.replaceState(null, "", location.pathname);
       go("done");
       loadBoard();
-      history.replaceState(null, "", location.pathname);
     } catch (e) {
       setError((e as Error).message);
+      window.scrollTo(0, 0);
     } finally {
       setBusy(false);
     }
   }
+  const [hydrated, setHydrated] = useState(false);
   useEffect(() => {
-    const id = location.hash.match(/^#receipt=([a-f0-9-]{36})$/)?.[1];
-    let draft;
+    const linkId = location.hash.match(/^#receipt=([a-f0-9-]{36})$/)?.[1];
+    let d;
     try {
-      draft = JSON.parse(localStorage.getItem(key) || "null");
+      d = JSON.parse(localStorage.getItem(key) || "null");
     } catch {
       setLocal(false);
     }
-    if (draft?.answers?.length === qs.length) {
-      setAnswers(draft.answers);
-      setAlias(draft.alias);
-      setReceipt(draft.id);
-      setSubmitted(!!draft.submitted);
-    } else setReceipt(crypto.randomUUID());
-    if (id) save(id, true);
+    const ok =
+      d?.answers?.length === qs.length &&
+      d?.notes?.length === qs.length &&
+      d?.id;
+    const id = ok ? d.id : crypto.randomUUID();
+    setReceipt(id);
+    if (ok) {
+      setAnswers(d.answers);
+      setAlias(d.alias);
+      setNotes(d.notes);
+      setExtended(!!d.extended);
+      setLocked(d.locked || 0);
+    }
+    setHydrated(true);
+    if (linkId) save(linkId, true);
+    else if (ok && d.locked) {
+      setBusy(true);
+      api({ action: "get", id })
+        .then((data) => {
+          setRefs(data.experts);
+          setLocked(data.answers.length);
+          setAnswers((old) => [
+            ...data.answers,
+            ...old.slice(data.answers.length),
+          ]);
+          setNotes((old) => [...data.notes, ...old.slice(data.notes.length)]);
+          if (data.answers.length > core) setExtended(true);
+        })
+        .catch(() =>
+          setError("Could not refresh your saved entry. Reload to retry."),
+        )
+        .finally(() => setBusy(false));
+      loadBoard();
+    }
   }, []);
   useEffect(() => {
-    if (!receipt) return;
+    if (!receipt || !hydrated) return;
     try {
       localStorage.setItem(
         key,
-        JSON.stringify({ id: receipt, answers, alias, submitted }),
+        JSON.stringify({
+          id: receipt,
+          answers,
+          notes,
+          alias,
+          locked,
+          extended,
+        }),
       );
     } catch {
       setLocal(false);
     }
-  }, [receipt, answers, alias, submitted]);
+  }, [hydrated, receipt, answers, notes, alias, locked, extended]);
   useEffect(() => {
     if (view === "board") loadBoard();
   }, [view]);
@@ -190,21 +291,26 @@ export default function Pilot() {
       setCopied(privateLink ? "receipt" : "invite");
       setTimeout(() => setCopied(""), 2500);
     } catch {
-      window.prompt("Copy this link", link);
+      window.prompt(
+        privateLink ? "Private link for your records" : "Share the challenge",
+        link,
+      );
     }
   }
-  function choose(n: number) {
+  function choose(n: number | null) {
+    if (readonly || busy) return;
     setAnswers((a) => a.map((v, i) => (i === index ? n : v)));
   }
-  const startLabel = submitted
-    ? "View my forecasts"
-    : closed
-      ? "View results"
-      : finished
-        ? "Review forecasts"
-        : count
-          ? "Resume challenge"
-          : "Start forecasting";
+  const startLabel =
+    submitted || (closed && locked)
+      ? "View my forecasts"
+      : closed
+        ? "View results"
+        : finished
+          ? "Review forecasts"
+          : count
+            ? "Resume challenge"
+            : "Start forecasting";
   const nav = (
     <>
       <button
@@ -213,6 +319,7 @@ export default function Pilot() {
       >
         Challenge
       </button>
+      {!!locked && <button onClick={() => go("done")}>My outlook</button>}
       <button aria-current={view === "board"} onClick={() => go("board")}>
         Leaderboard
       </button>
@@ -232,11 +339,11 @@ export default function Pilot() {
           <nav>{nav}</nav>
           <button
             className="outline feedback"
-            aria-label="Feedback"
-            onClick={feedback}
+            aria-label="Share challenge"
+            onClick={() => copy()}
           >
-            <MessageSquare />
-            Feedback
+            <Copy />
+            {copied === "invite" ? "Copied" : "Share"}
           </button>
           <button
             className="hamb"
@@ -274,52 +381,78 @@ export default function Pilot() {
                 what’s <em>next.</em>
               </h1>
               <p>
-                Make 24 predictions about AI, technology and the world in 2027.
-                See how your judgement compares as the year unfolds.
+                How much will AI change the world in 2027? Make 24 predictions,
+                then compare your outlook with leading researchers. Add 12 more
+                if you like.
               </p>
               <div className="start">
-                <button className="primary" disabled={busy} onClick={openRound}>
+                <button
+                  className="primary"
+                  disabled={busy || !hydrated}
+                  onClick={openRound}
+                >
                   {startLabel}
                 </button>
                 <span>
                   <Clock3 />
-                  20 min
+                  {extended ? "25–30 min" : "20 min"}
                 </span>
                 <span>
                   <ListChecks />
-                  {count && !submitted ? count + " / 24" : "24 questions"}
+                  {count ? count + " / " + total : total + " questions"}
                 </span>
+              </div>
+              <div className="deadline">
+                Entries close 15 Jan 2027 at 23:59 UTC
               </div>
             </div>
             <div className="art">
               <Paths />
             </div>
           </section>
-          <section className="topics">
-            <div className="row">
-              <h2>Explore the questions</h2>
-              <span className="meta">6 topics · 4 questions each</span>
-            </div>
-            <div className="grid">
-              {topics.map((t, i) => {
-                const Icon = icons[i];
-                return (
-                  <details key={t} name="topic">
-                    <summary>
-                      <Icon />
-                      {t}
-                      <Plus className="plus" />
-                    </summary>
-                    {qs.slice(i * 4, i * 4 + 4).map((question, j) => (
-                      <button key={j} onClick={() => at(i * 4 + j)}>
-                        {question.title}
-                      </button>
-                    ))}
-                  </details>
-                );
-              })}
-            </div>
-          </section>
+          {[0, 6].map((start) => (
+            <section className="topics" key={start}>
+              <div className="row">
+                <h2>{start ? "Extended round" : "Main challenge"}</h2>
+                <span className="meta">
+                  {start
+                    ? "3 topics · 4 questions each"
+                    : "6 topics · 24 questions"}
+                </span>
+              </div>
+              {start > 0 && (
+                <p className="sub">
+                  12 optional questions · Enter the extended leaderboard as
+                  well.
+                </p>
+              )}
+              <div className="grid">
+                {topics.slice(start, start === 0 ? 6 : 9).map((t, j) => {
+                  const i = start + j,
+                    Icon = icons[i];
+                  return (
+                    <details key={t} name="topic">
+                      <summary>
+                        <Icon />
+                        {t}
+                        <Plus className="plus" />
+                      </summary>
+                      {qs.slice(i * 4, i * 4 + 4).map((item, k) => (
+                        <button
+                          key={k}
+                          disabled={busy}
+                          onClick={() => at(i * 4 + k)}
+                        >
+                          <small>{num(i * 4 + k + 1)}</small>
+                          {item.title}
+                        </button>
+                      ))}
+                    </details>
+                  );
+                })}
+              </div>
+            </section>
+          ))}
         </main>
       ) : (
         <main className="narrow">
@@ -328,11 +461,11 @@ export default function Pilot() {
               <div className="row">
                 <div className="kicker">{label(index)}</div>
                 <button className="link" onClick={() => go("review")}>
-                  {submitted ? "My forecasts" : "Review"} · {count}/24
+                  Review · {count}/{total}
                 </button>
               </div>
               <div className="progress">
-                {qs.map((item, i) => (
+                {qs.slice(0, total).map((item, i) => (
                   <button
                     key={i}
                     title={item.title}
@@ -350,7 +483,8 @@ export default function Pilot() {
               </div>
               <article key={index}>
                 <div className="meta">
-                  Question {num(index + 1)} / 24 · {q.date}, 2027
+                  {index >= core ? "Optional" : "Question"} {num(index + 1)} /{" "}
+                  {total} · {q.date}, 2027
                 </div>
                 <h2>{q.title}</h2>
                 <p>{q.context}</p>
@@ -361,10 +495,8 @@ export default function Pilot() {
                     <Plus className="plus" />
                   </summary>
                   <p>
-                    {q.rule}{" "}
-                    {index >= 16 &&
-                      index <= 19 &&
-                      "If no comparable survey is published by year-end the question is void."}
+                    {q.rule} Missing or incomparable measurements are void.
+                    Delayed reports are accepted through 30 June 2028.
                   </p>
                   <a target="_blank" rel="noreferrer" href={q.url}>
                     {q.name}
@@ -374,7 +506,33 @@ export default function Pilot() {
                   <div className="row">
                     <strong>Chance of Yes</strong>
                     <span className="value">
-                      {value === null ? "—" : value + "%"}
+                      {readonly ? (
+                        value === null ? (
+                          "—"
+                        ) : (
+                          value + "%"
+                        )
+                      ) : (
+                        <>
+                          <input
+                            aria-label="Exact percentage"
+                            type="number"
+                            inputMode="numeric"
+                            step="1"
+                            min="0"
+                            max="100"
+                            placeholder="—"
+                            value={value ?? ""}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              if (v === "") choose(null);
+                              else if (/^\d{1,3}$/.test(v) && Number(v) <= 100)
+                                choose(Number(v));
+                            }}
+                          />{" "}
+                          %
+                        </>
+                      )}
                     </span>
                   </div>
                   <input
@@ -383,7 +541,7 @@ export default function Pilot() {
                     max="100"
                     step="1"
                     aria-label="Chance of Yes in percent"
-                    disabled={submitted || closed}
+                    disabled={readonly}
                     value={value ?? 50}
                     onChange={(e) => choose(+e.target.value)}
                     onPointerUp={(e) => choose(+e.currentTarget.value)}
@@ -399,7 +557,7 @@ export default function Pilot() {
                     <span>Even odds</span>
                     <span>Certain</span>
                   </div>
-                  {!submitted && !closed && (
+                  {!readonly && (
                     <div className="quick">
                       {[5, 20, 35, 50, 65, 80, 95].map((n) => (
                         <button
@@ -413,6 +571,30 @@ export default function Pilot() {
                     </div>
                   )}
                 </div>
+                <details className="reason" open={!!notes[index]}>
+                  <summary>
+                    <SquarePen />
+                    Your reasoning · optional
+                    <Plus className="plus" />
+                  </summary>
+                  <textarea
+                    aria-label="Your reasoning"
+                    value={notes[index]}
+                    maxLength={500}
+                    disabled={readonly}
+                    placeholder="What would change your mind?"
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setNotes((old) =>
+                        old.map((s, i) => (i === index ? v : s)),
+                      );
+                    }}
+                  />
+                  <small>
+                    {notes[index].length}/500 · Saved with your entry. Avoid
+                    personal details.
+                  </small>
+                </details>
               </article>
               <div className="row">
                 <button onClick={() => (index ? at(index - 1) : go("home"))}>
@@ -420,20 +602,20 @@ export default function Pilot() {
                 </button>
                 <button
                   className="primary"
-                  disabled={!submitted && !closed && value === null}
+                  disabled={!readonly && value === null}
                   onClick={() =>
-                    editing || index === 23 ? go("review") : at(index + 1)
+                    editing || index === total - 1
+                      ? go("review")
+                      : at(index + 1)
                   }
                 >
-                  {editing || index === 23
+                  {editing || index === total - 1
                     ? "Review forecasts"
                     : "Next question"}
                 </button>
               </div>
               <p className="small">
-                {!submitted && !closed && local
-                  ? "Draft saved on this device. "
-                  : ""}
+                {!readonly && local ? "Draft saved on this device. " : ""}
                 <button className="link" onClick={feedback}>
                   Give feedback on this question
                 </button>
@@ -442,11 +624,18 @@ export default function Pilot() {
           )}
           {view === "review" && (
             <>
-              <div className="kicker">2027 · {count} of 24 answered</div>
+              <div className="kicker">
+                {count} of {total} answered
+              </div>
               <h2>
                 {submitted ? "Your locked forecasts" : "Review forecasts"}
               </h2>
-              {!submitted && !closed && (
+              {!!locked && (
+                <button className="link" onClick={() => go("done")}>
+                  My outlook and private link
+                </button>
+              )}
+              {!closed && !submitted && (
                 <div className="panel">
                   {finished ? (
                     <form
@@ -455,111 +644,177 @@ export default function Pilot() {
                         save(receipt);
                       }}
                     >
-                      <label>
-                        Public alias
-                        <input
-                          required
-                          minLength={2}
-                          maxLength={24}
-                          pattern="[a-zA-Z0-9_\-]+"
-                          placeholder="e.g. Skylark42"
-                          value={alias}
-                          onChange={(e) => setAlias(e.target.value)}
-                        />
-                      </label>
+                      {locked ? (
+                        <h3>Extend your entry as {alias}</h3>
+                      ) : (
+                        <label>
+                          Public alias
+                          <input
+                            required
+                            minLength={2}
+                            maxLength={24}
+                            pattern="[a-zA-Z0-9_\-]+"
+                            placeholder="e.g. Skylark42"
+                            value={alias}
+                            onChange={(e) => setAlias(e.target.value)}
+                          />
+                        </label>
+                      )}
                       <p>
-                        Choose a nickname. Your alias and score will appear
-                        publicly after closing. Your individual answers stay
-                        private to you and the organisers. Submitting locks all
-                        24 answers.
+                        {locked
+                          ? "Your first 24 answers stay locked. Submit the remaining 12 to join the extended leaderboard."
+                          : extended
+                            ? "You’ll enter both leaderboards. All 36 forecasts will lock."
+                            : "Lock your first 24 answers now. You can still add 12 more before entries close."}{" "}
+                        Only your alias and scores appear publicly. Organisers
+                        and people with your private link can see the forecasts
+                        and notes.
                       </p>
-                      <button disabled={busy} className="primary">
+                      <button disabled={busy || !receipt} className="primary">
                         <LockKeyhole />
-                        {busy ? "Saving…" : "Lock and submit"}
+                        {busy
+                          ? "Saving…"
+                          : locked
+                            ? "Submit extra 12"
+                            : "Lock and submit"}
                       </button>
                     </form>
                   ) : (
                     <button className="primary" onClick={openRound}>
-                      Continue · {24 - count} remaining
+                      Continue · {total - count} remaining
+                    </button>
+                  )}
+                  {!locked && mainDone && !extended && (
+                    <button className="link switch" onClick={addExtra}>
+                      Answer 12 optional questions first
+                    </button>
+                  )}
+                  {extended && (
+                    <button
+                      disabled={busy}
+                      className="link switch"
+                      onClick={() => {
+                        setExtended(false);
+                        if (locked) go("done");
+                      }}
+                    >
+                      {locked
+                        ? "Return to my main entry"
+                        : "Switch to the 24-question round"}
                     </button>
                   )}
                 </div>
               )}
-              {submitted && (
-                <button className="link" onClick={() => go("done")}>
-                  My receipt
-                </button>
-              )}
-              {qs.map((item, i) => (
-                <button key={i} className="review" onClick={() => at(i, true)}>
-                  <small>{num(i + 1)}</small>
-                  <span>{item.title}</span>
-                  <b>{answers[i] === null ? "Set" : answers[i] + "%"}</b>
-                  {!submitted && !closed && <SquarePen />}
-                </button>
+              {qs.slice(0, total).map((item, i) => (
+                <div key={i}>
+                  {i % 4 === 0 && <h3>{label(i)}</h3>}
+                  <button className="review" onClick={() => at(i, true)}>
+                    <small>{num(i + 1)}</small>
+                    <span>
+                      {item.title}
+                      {notes[i] && <small>{notes[i]}</small>}
+                    </span>
+                    <b>
+                      {answers[i] === null
+                        ? closed
+                          ? "—"
+                          : "Set"
+                        : answers[i] + "%"}
+                    </b>
+                    {i < locked ? <LockKeyhole /> : !closed && <SquarePen />}
+                  </button>
+                </div>
               ))}
-              <button className="outline" onClick={openRound}>
-                {startLabel}
+              <button
+                className="outline"
+                onClick={() =>
+                  finished && !submitted && !closed
+                    ? window.scrollTo(0, 0)
+                    : openRound()
+                }
+              >
+                {finished && !submitted && !closed
+                  ? "Back to submission"
+                  : startLabel}
               </button>
             </>
           )}
-          {view === "done" && (
+          {view === "done" && !!locked && (
             <>
               <div className="kicker">
-                <Check />
-                Saved on the server
+                <Check /> {locked} forecasts saved
               </div>
               <h2>Forecasts locked, {alias}.</h2>
               <p>
-                Keep your private link to reopen your predictions and see your
-                score on another device. Anyone with this link can read your
-                answers.
+                Save your private link to see your answers and scores on another
+                device. Anyone with this link can read your answers and notes
+                {locked === core && !closed
+                  ? " and add the optional round"
+                  : ""}
+                . Use Share for friends.
               </p>
               <div className="actions">
                 <button className="primary" onClick={() => copy(true)}>
-                  <Copy />
+                  <LockKeyhole />
                   {copied === "receipt" ? "Copied" : "Copy private link"}
                 </button>
-                <button className="outline" onClick={() => go("review")}>
-                  See my 24 forecasts
+                <button
+                  className="outline"
+                  onClick={() => {
+                    setExtended(locked > core);
+                    go("review");
+                  }}
+                >
+                  See my {locked} forecasts
                 </button>
               </div>
+              {!closed && locked === core && (
+                <div className="panel">
+                  <h3>Go further</h3>
+                  <p>
+                    Add 12 forecasts about science, governments and AI welfare.
+                    Your original answers stay locked.
+                  </p>
+                  <button className="outline" onClick={addExtra}>
+                    {answers.slice(core).some((v) => v !== null)
+                      ? "Resume extended round"
+                      : "Add 12 questions"}
+                  </button>
+                </div>
+              )}
               <div className="panel">
-                <h3>How was the pilot?</h3>
-                <p>
-                  Tell us which questions made you think, what felt unclear or
-                  what you would change.
-                </p>
-                <button className="outline" onClick={feedback}>
-                  <MessageSquare />
-                  Send feedback
-                </button>
-              </div>
-              <h3>Your outlook</h3>
-              <p>Average probability you assigned to Yes in each topic</p>
-              {topics.map((t, i) => {
-                const avg = Math.round(
-                  answers
-                    .slice(i * 4, i * 4 + 4)
-                    .reduce<number>((a, v) => a + (v ?? 0), 0) / 4,
-                );
-                return (
-                  <div className="chart" key={t}>
-                    <span>{t}</span>
-                    <div>
-                      <div style={{ width: avg + "%" }} />
-                    </div>
-                    <b>{avg}%</b>
-                  </div>
-                );
-              })}
-              <div className="actions">
-                <button className="outline" onClick={() => go("board")}>
+                <h3>Your scores</h3>
+                {[core, ...(locked > core ? [qs.length] : [])].map((size) => {
+                  const result = score(answers.slice(0, size) as number[]);
+                  return (
+                    <p key={size}>
+                      {size === core ? "Main" : "Extended"} · {result.n} of{" "}
+                      {size} scored ·{" "}
+                      {result.brier === null
+                        ? "Awaiting verified outcomes"
+                        : "Brier " +
+                          result.brier.toFixed(3) +
+                          " · Index " +
+                          result.index?.toFixed(1)}
+                    </p>
+                  );
+                })}
+                <button className="link" onClick={() => go("board")}>
                   Leaderboard
                 </button>
-                <button onClick={() => copy()}>
-                  {copied === "invite" ? "Copied" : "Copy challenge invite"}
+              </div>
+              <Outlook
+                answers={answers.slice(0, locked) as number[]}
+                refs={refs}
+                peer={locked === core ? board?.crowd : board?.extra?.crowd}
+                open={(i) => at(i, true)}
+              />
+              <div className="actions">
+                <button className="primary" onClick={() => copy()}>
+                  <Copy />
+                  {copied === "invite" ? "Copied" : "Share challenge"}
                 </button>
+                <button onClick={feedback}>Send feedback</button>
               </div>
             </>
           )}
@@ -569,16 +824,25 @@ export default function Pilot() {
               <h2>How it works</h2>
               <h3>Make an independent forecast</h3>
               <p>
-                Give every event a probability from 0 to 100%. Use the research
-                links if you like. Please make one entry per person, without
-                consulting other forecasts or AI assistants. Drafts stay in this
-                browser.
+                Enter a whole percentage from 0 to 100 for each question. The
+                main round has 24 questions. Add all 12 optional questions to
+                join the extended leaderboard as well. Use the sources for
+                background. Some sources include predictions. We show
+                comparisons after you lock each round. Make one entry per
+                person, without consulting other forecasts or AI assistants.
               </p>
               <h3>Lock your entry by January 15</h3>
               <p>
                 Entries close at midnight UTC as January 16 begins. Submit under
                 a public alias. Your private receipt opens the same answers on
                 another device. Keep it safe. No email or account is required.
+              </p>
+              <h3>Keep the links separate</h3>
+              <p>
+                Share copies a public invitation. Copy private link saves your
+                personal receipt. Anyone with your receipt can read your notes
+                and forecasts, and can add your extended round if it is still
+                open. Save it before changing devices or clearing browser data.
               </p>
               <h3>Score each prediction</h3>
               <p>
@@ -598,23 +862,30 @@ export default function Pilot() {
                 Dates are inclusive through 23:59 UTC in 2027. Organisers
                 publish outcomes and evidence manually. Missing or materially
                 changed measurements are void. Events that fail to occur by
-                their deadlines resolve No. Every scored question has equal
-                weight.
+                their deadlines resolve No. Each scored question has equal
+                weight. Allow reporting delays through 30 June 2028. Events
+                completed before entries close are void unless a specific rule
+                defines a later measurement. The organiser links evidence for
+                each decision.
               </p>
               <h3>Compare results</h3>
               <p>
                 After closing, we compare individuals, the median human forecast
                 and a 50% baseline. Model entries require documented predictions
-                frozen before closing. Twenty-four questions make this a pilot.
-                Rankings and calibration are provisional.
+                frozen before closing. Expert commentary stays separate from the
+                rankings. Main scores use questions 1–24 and extended scores use
+                1–36. Your six outlook themes summarise selected answers. The
+                comparison with the crowd uses the same edition once at least
+                three people enter. Rankings and calibration are provisional.
               </p>
               <h3>Data and privacy</h3>
               <p>
-                Organisers store your alias, predictions, receipt and submission
-                time. Only aliases, scores and aggregate results are published.
-                At least three entries are required to show question-level crowd
-                estimates. Feedback is stored separately with the question
-                number when relevant. Avoid personal details.
+                Organisers store your alias, predictions, optional notes,
+                receipt and submission time. Only aliases, scores and aggregate
+                results are published. At least three entries are required to
+                show question-level crowd estimates. Feedback is stored
+                separately with the question number when relevant. Avoid
+                personal details.
               </p>
               <button className="primary" onClick={openRound}>
                 {startLabel}
@@ -625,11 +896,25 @@ export default function Pilot() {
             <>
               <div className="kicker">2027 challenge</div>
               <h2>Leaderboard</h2>
-              {board ? (
+              <div className="tabs">
+                {["Main · 24", "Extended · 36"].map((t, i) => (
+                  <button
+                    key={t}
+                    aria-pressed={wide === !!i}
+                    onClick={() => setWide(!!i)}
+                  >
+                    {t}
+                  </button>
+                ))}
+              </div>
+              {board && ranking ? (
                 <>
                   <p>
-                    {board.n} locked {board.n === 1 ? "entry" : "entries"} ·{" "}
-                    {stats.n} of 24 scored
+                    {wide && !board.closed ? board.extended : ranking.n} locked{" "}
+                    {(wide && !board.closed ? board.extended : ranking.n) === 1
+                      ? "entry"
+                      : "entries"}{" "}
+                    · {stats.n} of {rankSize} scored
                   </p>
                   {!board.closed ? (
                     <div className="panel">
@@ -655,7 +940,7 @@ export default function Pilot() {
                         <b>Brier</b>
                         <b>Index</b>
                       </div>
-                      {board.rows.map((r) => (
+                      {ranking.rows.map((r) => (
                         <div className="chart" key={r.type + r.alias}>
                           <span>
                             {r.alias}
@@ -669,7 +954,7 @@ export default function Pilot() {
                           </b>
                         </div>
                       ))}
-                      {submitted && stats.n > 0 && (
+                      {locked >= rankSize && stats.n > 0 && (
                         <>
                           <h3>Your calibration</h3>
                           <p>
@@ -688,13 +973,13 @@ export default function Pilot() {
                         </>
                       )}
                       <h3>Question results</h3>
-                      {qs.map((item, i) => (
+                      {qs.slice(0, rankSize).map((item, i) => (
                         <div className="result" key={i}>
                           {item.title}
                           <small>
-                            {submitted ? "You " + answers[i] + "% · " : ""}
-                            {board.crowd?.length
-                              ? "Median " + board.crowd[i] + "% · "
+                            {i < locked ? "You " + answers[i] + "% · " : ""}
+                            {ranking.crowd?.length
+                              ? "Median " + ranking.crowd[i] + "% · "
                               : ""}
                             {outcomes[i + 1] ? (
                               <a href={outcomes[i + 1].source}>
@@ -731,7 +1016,12 @@ export default function Pilot() {
         </main>
       )}
       <footer className="shell">
-        <span>ForkingPathfinder · 2027 pilot</span>
+        <span>ForkingPathfinder · 2027</span>
+        <button onClick={feedback}>
+          <MessageSquare />
+          Feedback
+        </button>
+        <a href="/organiser">Organiser</a>
         <a target="_blank" rel="noreferrer" href={repo}>
           GitHub
         </a>

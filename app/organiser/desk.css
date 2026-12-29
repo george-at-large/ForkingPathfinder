@@ -1,0 +1,48 @@
+.desk .row strong {
+  flex: 1;
+  min-width: 60%;
+}
+.desk .row b,
+.desk [role="status"] {
+  color: var(--mint);
+}
+.desk .result p {
+  margin: 8px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.desk a.primary {
+  text-decoration: none;
+}
+.desk .actions {
+  gap: 9px;
+  margin: 20px 0 32px;
+}
+.desk .actions button {
+  padding: 10px 14px;
+}
+.desk [aria-pressed="true"] {
+  border-color: var(--mint);
+  color: var(--mint);
+}
+.desk select {
+  display: block;
+  width: 100%;
+  margin: 12px 0;
+  padding: 14px 40px 14px 14px;
+  font: inherit;
+  color: inherit;
+  background-color: var(--box);
+  border: 1px solid #495762;
+  border-radius: 10px;
+  text-overflow: ellipsis;
+  appearance: none;
+  background-image:
+    linear-gradient(45deg, transparent 50%, #abd 50%),
+    linear-gradient(135deg, #abd 50%, transparent 50%);
+  background-size: 6px 6px;
+  background-repeat: no-repeat;
+  background-position:
+    right 19px center,
+    right 13px center;
+}
